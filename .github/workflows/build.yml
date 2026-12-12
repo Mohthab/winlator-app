@@ -91,6 +91,22 @@ jobs:
           img.save(wp / "image.png")
           (wp / "config.json").write_text('{"stretch": true, "orientation": "none"}')
           print("Theme applied")
+
+          # 6. Settings icon on the desktop
+          edit(M / "java/com/winlator/core/WineStartMenuCreator.java", [(
+          '''    public static void create(Context context, Container container) {
+          ''',
+          '''    public static void create(Context context, Container container) {
+                  File desktopDir = new File(container.getUserDir(), "Desktop");
+                  desktopDir.mkdirs();
+                  MSLink.LinkInfo settings = new MSLink.LinkInfo();
+                  settings.targetPath = "C:/windows/system32/winecfg.exe";
+                  settings.arguments = "";
+                  settings.iconLocation = settings.targetPath;
+                  MSLink.createFile(settings, new File(desktopDir, "Settings.lnk"));
+
+          ''')])
+          print("Settings shortcut added")
           PY
       - name: Build
         run: bash gradlew assembleDebug --no-daemon
@@ -98,3 +114,4 @@ jobs:
         with:
           name: winlator-w11
           path: app/build/outputs/apk/debug/*.apk
+
