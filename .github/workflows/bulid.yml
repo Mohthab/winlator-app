@@ -1,0 +1,100 @@
+name: Build APK
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install Android tools
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "ndk;24.0.8215888" "cmake;3.22.1" > /dev/null
+      - name: Apply Windows 11 style theme
+        run: |
+          pip install pillow
+          python3 - <<'PY'
+          import re, pathlib
+          from PIL import Image, ImageDraw, ImageFilter
+
+          M = pathlib.Path("app/src/main")
+
+          def edit(path, pairs):
+              t = path.read_text()
+              for old, new in pairs:
+                  assert old in t, f"not found in {path}: {old}"
+                  t = t.replace(old, new)
+              path.write_text(t)
+
+          # 1. App colors
+          styles = M / "res/values/styles.xml"
+          t = styles.read_text()
+          def theme(name, colors):
+              global t
+              m = re.search(rf'<style name="{name}".*?</style>', t, re.S)
+              block = m.group(0)
+              for key, val in colors.items():
+                  block, n = re.subn(rf'(<item name="{key}">)[^<]*(</item>)', rf'\g<1>{val}\g<2>', block)
+                  assert n == 1, key
+              t = t[:m.start()] + block + t[m.end():]
+          theme("AppThemeLight", {"colorAccent":"#0067c0","colorPrimary":"#1f4e8c","colorPrimaryDark":"#173b6b",
+              "colorPrimarySurface":"#f3f3f3","colorPrimaryText":"#1b1b1b","colorPrimaryVariant":"#4a6280","colorSecondaryVariant":"#e5e9ef"})
+          theme("AppThemeDark", {"colorAccent":"#4cc2ff","colorPrimary":"#2b2b2b","colorPrimaryDark":"#1c1c1c",
+              "colorPrimarySurface":"#202020","colorSecondarySurface":"#2b2b2b","colorPrimaryVariant":"#7a8ba0","colorSecondaryVariant":"#383838"})
+          styles.write_text(t)
+
+          # 2. Rounder corners
+          for f in (M / "res/drawable").glob("*.xml"):
+              s = f.read_text()
+              n = re.sub(r'(radius="?)[46]dp', r'\g<1>8dp', s)
+              if n != s: f.write_text(n)
+
+          # 3. Colors inside the Wine desktop (new containers)
+          java = M / "java/com/winlator/core/WineThemeManager.java"
+          s = java.read_text()
+          light, dark = s.split("else if (themeInfo.theme == Theme.DARK)")
+          def colors(block, values):
+              for key, val in values.items():
+                  block, n = re.subn(rf'("{key}", )"[0-9 ]+"', rf'\g<1>"{val}"', block)
+                  assert n == 1, key
+              return block
+          light = colors(light, {"ActiveTitle":"243 243 243","GradientActiveTitle":"243 243 243","TitleText":"27 27 27",
+              "InactiveTitle":"251 251 251","GradientInactiveTitle":"251 251 251","InactiveTitleText":"130 130 130",
+              "ButtonFace":"243 243 243","ButtonShadow":"209 209 209","ButtonDkShadow":"180 180 180","Hilight":"0 103 192",
+              "MenuHilight":"0 103 192","HotTrackingColor":"0 103 192","Window":"255 255 255","Menu":"249 249 249"})
+          dark = colors(dark, {"ActiveTitle":"32 32 32","GradientActiveTitle":"32 32 32","Window":"39 39 39","Menu":"43 43 43",
+              "ButtonFace":"43 43 43","Hilight":"0 103 192","MenuHilight":"0 103 192","HotTrackingColor":"76 194 255"})
+          java.write_text(light + "else if (themeInfo.theme == Theme.DARK)" + dark)
+
+          # 4. Full-screen wallpaper support
+          edit(java, [("RectF dstRect = new RectF(centerX, centerY, centerX + targetSize, centerY + targetSize);",
+              'RectF dstRect = config.optBoolean("stretch") ? new RectF(0, 0, outputWidth, outputHeight) : new RectF(centerX, centerY, centerX + targetSize, centerY + targetSize);')])
+
+          # 5. New original wallpaper
+          W, H = 1280, 720
+          top, bottom = (205, 228, 250), (92, 150, 224)
+          img = Image.new("RGB", (W, H))
+          d = ImageDraw.Draw(img)
+          for y in range(H):
+              d.line([(0, y), (W, y)], fill=tuple(int(a + (b - a) * y / H) for a, b in zip(top, bottom)))
+          for box, color in [((-200, 420, 800, 1100), (40, 104, 200)), ((420, 500, 1500, 1200), (24, 72, 160)),
+                             ((760, -250, 1450, 330), (170, 205, 248))]:
+              layer = img.copy()
+              ImageDraw.Draw(layer).ellipse(box, fill=color)
+              img = Image.blend(img, layer, 0.75).filter(ImageFilter.GaussianBlur(3))
+          wp = M / "assets/wallpapers/wallpaper-1"
+          img.save(wp / "image.png")
+          (wp / "config.json").write_text('{"stretch": true, "orientation": "none"}')
+          print("Theme applied")
+          PY
+      - name: Build
+        run: bash gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winlator-w11
+          path: app/build/outputs/apk/debug/*.apk
